@@ -2,22 +2,23 @@
 domain: java-tools
 subdomain: java-ecosystem-news
 concept: java-release-roundup
-title: Java News Roundup: Lazy Constants, Spring for Apache Pulsar, GlassFish, Hibernate, TomEE, Seed4J
+title: Java News Roundup: Quarkus 4.0, Hibernate Reactive 5, Apache Juneau 10, Vector API, Lottie4J
 sources:
-  - title: "Java News Roundup: Lazy Constants, Spring for Apache Pulsar, GlassFish, Hibernate, TomEE, Seed4J"
-    url: "https://www.infoq.com/news/2026/11/java-news-roundup-nov09-2026/"
+  - title: "Java News Roundup: Quarkus 4.0, Hibernate Reactive 5, Apache Juneau 10, Vector API, Lottie4J"
+    url: "https://www.infoq.com/news/2026/11/java-news-roundup-nov23-2026/"
     author: "Michael Redlich"
-    date: "2026-11-16"
+    date: "2026-11-30"
 ---
 
-# Java News Roundup: Lazy Constants, Spring for Apache Pulsar, GlassFish, Hibernate, TomEE, Seed4J
+# Java News Roundup: Quarkus 4.0, Hibernate Reactive 5, Apache Juneau 10, Vector API, Lottie4J
 
-This InfoQ roundup covers the Java ecosystem news for the week of November 9th, 2026. The headline item is a proposal to target Lazy Constants for JDK 28, alongside TornadoVM's jitLLM 3.0 release. The week also brought point releases of Seed4J and second release candidates for Spring AI and Spring Boot.
+This roundup covers the week of November 23rd, 2026 in the Java ecosystem. The headline item is the Vector API being Proposed to Target for JDK 28, signaling continued work on bringing vectorized computation into the standard JDK (InfoQ).
 
-On the framework and server side, Hibernate ORM and Hibernate Reactive shipped their first release candidates, GlassFish reached its fourth milestone release, and Apache TomEE published its second milestone release. The roundup also references Spring for Apache Pulsar among the week's items.
+Several projects reached general availability: Quarkus 4.0, Hibernate Reactive 5.0, and Apache Juneau 10.0. These represent major version milestones across the framework, reactive persistence, and REST/JSON tooling spaces respectively (InfoQ).
 
-- Lazy Constants is proposed to target JDK 28
-- TornadoVM jitLLM 3.0 released
-- Spring AI and Spring Boot reached second release candidates
-- Hibernate ORM and Hibernate Reactive hit first release candidates
-- GlassFish and Apache TomEE published milestone releases
+Smaller items include a point release of Lottie4J, a library for working with Lottie animations, and the introduction of a Kotlin Security Newsletter (InfoQ).
+
+- Vector API was Proposed to Target for JDK 28
+- Quarkus 4.0, Hibernate Reactive 5.0, and Apache Juneau 10.0 reached GA
+- Lottie4J shipped a point release
+- A new Kotlin Security Newsletter was introduced
