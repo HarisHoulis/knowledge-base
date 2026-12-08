@@ -2,23 +2,23 @@
 domain: java-tools
 subdomain: java-ecosystem-news
 concept: java-release-roundup
-title: Java News Roundup: Quarkus 4.0, Hibernate Reactive 5, Apache Juneau 10, Vector API, Lottie4J
+title: Java News Roundup: JDK 28 Rampdown, JDK 29 Expert Group, MicroProfile, JobRunr, JHipster
 sources:
-  - title: "Java News Roundup: Quarkus 4.0, Hibernate Reactive 5, Apache Juneau 10, Vector API, Lottie4J"
-    url: "https://www.infoq.com/news/2026/11/java-news-roundup-nov23-2026/"
+  - title: "Java News Roundup: JDK 28 in Rampdown, JDK 29 Expert Group, MicroProfile, JobRunr, JHipster"
+    url: "https://www.infoq.com/news/2026/12/java-news-roundup-nov30-2026/"
     author: "Michael Redlich"
-    date: "2026-11-30"
+    date: "2026-12-07"
 ---
 
-# Java News Roundup: Quarkus 4.0, Hibernate Reactive 5, Apache Juneau 10, Vector API, Lottie4J
+# Java News Roundup: JDK 28 Rampdown, JDK 29 Expert Group, MicroProfile, JobRunr, JHipster
 
-This roundup covers the week of November 23rd, 2026 in the Java ecosystem. The headline item is the Vector API being Proposed to Target for JDK 28, signaling continued work on bringing vectorized computation into the standard JDK (InfoQ).
+This roundup covers the Java ecosystem news for the week of November 30th, 2026. JDK 28 has entered Rampdown Phase One, signaling the start of the stabilization period before its release, while the JDK 29 Expert Group has been formed to guide the next release cycle (InfoQ).
 
-Several projects reached general availability: Quarkus 4.0, Hibernate Reactive 5.0, and Apache Juneau 10.0. These represent major version milestones across the framework, reactive persistence, and REST/JSON tooling spaces respectively (InfoQ).
+Several projects shipped point releases during the week, including MicroProfile, JobRunr, JHipster, JBang, and Apache Camel. Open Liberty also published a beta release, version 26.0.0.12 (InfoQ).
 
-Smaller items include a point release of Lottie4J, a library for working with Lottie animations, and the introduction of a Kotlin Security Newsletter (InfoQ).
+The item is a brief news digest rather than a technical deep dive, so it offers release-status signals for Java platform and tooling watchers rather than implementation detail.
 
-- Vector API was Proposed to Target for JDK 28
-- Quarkus 4.0, Hibernate Reactive 5.0, and Apache Juneau 10.0 reached GA
-- Lottie4J shipped a point release
-- A new Kotlin Security Newsletter was introduced
+- JDK 28 entered Rampdown Phase One, beginning its pre-release stabilization.
+- The JDK 29 Expert Group has been formed.
+- Point releases landed for MicroProfile, JobRunr, JHipster, JBang, and Apache Camel.
+- Open Liberty 26.0.0.12 shipped as a beta.
