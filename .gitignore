@@ -2,6 +2,7 @@
 *.egg-info/
 __pycache__/
 .ai/plans/
+.ai/handoffs/
 
 # Python tooling & caches
 .pytest_cache/
