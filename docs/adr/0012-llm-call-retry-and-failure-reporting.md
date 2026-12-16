@@ -2,7 +2,7 @@
 
 ## Context
 
-ADR-0009 and ADR-0010 fixed empty/truncated LLM output by disabling thinking and raising token caps (this ADR amends those caps: audit now uses 4000). The failures that remain (#728, #738, #780, #800) are malformed JSON with `finish_reason='stop'` — e.g. `Extra data`, `Expecting ',' delimiter` — not budget starvation.
+ADR-0009 and ADR-0010 fixed empty/truncated LLM output by disabling thinking and raising token caps; their disabled-thinking decision still holds, and ADR-0011 raises the audit cap to 4000. The failures that remain (#728, #738, #780, #800) are malformed JSON with `finish_reason='stop'` — e.g. `Extra data`, `Expecting ',' delimiter` — not budget starvation.
 
 ## Decisions
 
