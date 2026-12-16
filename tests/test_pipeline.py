@@ -748,8 +748,6 @@ def test_all_current_sources_migrate_with_selectors() -> None:
         "simon-willison": {"url": "https://simonwillison.net/atom/everything/"},
         "kent-beck": {"url": "https://kentbeck.substack.com/feed"},
         "charity-majors": {"url": "https://charity.wtf/feed/"},
-        "gergely-orosz": {"url": "https://newsletter.pragmaticengineer.com/feed"},
-        "matt-pocock": {"channel": "UCswG6FSbgZjbWtdf_hMLaow"},
         "john-ousterhout": {"playlist": "PLrw6a1wE39_tb2fErI4-WkMbsvGQk9_UB"},
         "gilded-rose": {"playlist": "PL1ssMPpyqociJNwykAOB9_KEZVW7BW7m2"},
         "ai-engineer": {"channel": "UCLKPca3kwwd-B59HNr-_lvA"},
