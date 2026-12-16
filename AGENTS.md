@@ -56,6 +56,8 @@ Issues live in this repo's GitHub Issues, managed via the `gh` CLI. See `docs/ag
 
 Single-context layout — root `CONTEXT.md` + ADRs in `docs/adr/`. See `docs/agents/domain.md`.
 
+ADRs are append-only: never edit an existing ADR to reflect a new decision. Write a new ADR and reference, amend, or supersede the old one by number. When an ADR becomes obsolete, move it to `docs/adr/superseded/`, keeping its filename and number.
+
 ### Learning metrics
 
 Interactive sessions record learning events (metrics line + three-field entry) to
