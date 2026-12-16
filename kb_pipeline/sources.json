@@ -30,16 +30,6 @@
     "url": "https://charity.wtf/feed/"
   },
   {
-    "id": "gergely-orosz",
-    "type": "rss",
-    "url": "https://newsletter.pragmaticengineer.com/feed"
-  },
-  {
-    "id": "matt-pocock",
-    "type": "youtube",
-    "channel": "UCswG6FSbgZjbWtdf_hMLaow"
-  },
-  {
     "id": "john-ousterhout",
     "type": "youtube",
     "playlist": "PLrw6a1wE39_tb2fErI4-WkMbsvGQk9_UB"

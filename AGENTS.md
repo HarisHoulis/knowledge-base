@@ -58,13 +58,6 @@ Single-context layout — root `CONTEXT.md` + ADRs in `docs/adr/`. See `docs/age
 
 ADRs are append-only: never edit an existing ADR to reflect a new decision. Write a new ADR and reference, amend, or supersede the old one by number. When an ADR becomes obsolete, move it to `docs/adr/superseded/`, keeping its filename and number.
 
-### Learning metrics
-
-Interactive sessions record learning events (metrics line + three-field entry) to
-`~/learning-journal/knowledge-base.md` per `~/.config/opencode/rules/learning-loop.md`.
-The repo's `docs/agents/implement-ledger.md` is a different ledger — CI findings on
-implemented tickets, not learning metrics.
-
 ### Testing
 
 1. Injectable callables for deterministic unit tests; integration tests gated by marker and excluded from default runs. See `docs/agents/testing.md`.
