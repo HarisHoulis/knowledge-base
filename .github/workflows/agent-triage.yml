@@ -32,7 +32,7 @@ jobs:
 
       - name: Configure git auth for push
         run: |
-          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(echo -n "x-access-token:${{ github.token }}" | base64 | tr -d '\n')"
+          git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(echo -n "x-access-token:${{ secrets.PAT_AGENT }}" | base64 | tr -d '\n')"
           git config --global http.version HTTP/1.1
 
       - name: Find and claim issue
@@ -56,21 +56,49 @@ jobs:
             exit 1
           fi
 
-      - uses: anomalyco/opencode/github@latest
+      - name: Install opencode CLI
+        if: steps.find-issue.outputs.issue_number != ''
+        # Pin the V2 CLI; bump deliberately in a PR.
+        run: npm install --global @opencode/cli@2.6.0
+
+      - name: Create agent branch
+        id: create-branch
+        if: steps.find-issue.outputs.issue_number != ''
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          BRANCH="opencode/schedule-${RUN_ID}"
+          git checkout -b "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Run opencode
         id: opencode
         timeout-minutes: 30
+        continue-on-error: true
         if: steps.find-issue.outputs.issue_number != ''
         env:
           DEEPSEEK_API_KEY: ${{ secrets.LLM_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.PAT_AGENT }}
-        with:
-          model: ${{ vars.LLM_MODEL_ID }}
-          use_github_token: true
-          share: false
-          prompt: /auto-implement ${{ steps.find-issue.outputs.issue_number }}
+          GH_TOKEN: ${{ secrets.PAT_AGENT }}
+          ISSUE: ${{ steps.find-issue.outputs.issue_number }}
+          MODEL: ${{ vars.LLM_MODEL_ID }}
+        run: |
+          opencode run --standalone --auto --archived \
+            --model "$MODEL" \
+            --title "Implement issue #$ISSUE" \
+            "@auto-implement implement issue #$ISSUE" > pr-body.md
+
+      - name: Publish agent PR
+        id: publish-pr
+        if: ${{ !cancelled() && steps.create-branch.outcome == 'success' && steps.find-issue.outputs.issue_number != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.PAT_AGENT }}
+          ISSUE_NUMBER: ${{ steps.find-issue.outputs.issue_number }}
+          BRANCH: ${{ steps.create-branch.outputs.branch }}
+          BODY_FILE: pr-body.md
+        run: bash scripts/agent-triage-publish.sh
 
       - name: Post-process agent PR
-        if: steps.opencode.outcome == 'success' && steps.find-issue.outputs.issue_number != ''
+        if: steps.publish-pr.outcome == 'success' && steps.find-issue.outputs.issue_number != ''
         env:
           GH_TOKEN: ${{ secrets.PAT_AGENT }}
         run: bash scripts/agent-triage-postprocess.sh "${{ steps.find-issue.outputs.issue_number }}"
