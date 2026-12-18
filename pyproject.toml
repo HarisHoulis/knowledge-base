@@ -24,9 +24,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest",
-    "mypy==2.3.0",
+    "mypy==2.4.1",
     "types-requests",
-    "ruff==0.16.1",
+    "ruff==0.17.7",
 ]
 
 [tool.pytest.ini_options]
