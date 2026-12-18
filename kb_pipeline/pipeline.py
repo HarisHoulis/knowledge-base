@@ -1,7 +1,6 @@
 import hashlib
 import json
 import logging
-import os
 import re
 import subprocess
 import time
@@ -34,8 +33,6 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 2
 
-LLM_FAILURE_RATE_THRESHOLD = float(os.environ.get("LLM_FAILURE_RATE_THRESHOLD", "0.1"))
-
 
 class AuditOutcome(str, Enum):
     """Terminal outcome of an audit-with-retry pass."""
@@ -63,6 +60,11 @@ class LLMParseFailureEntry:
     source_id: str
     title: str
     url: str
+    kind: str = ClassifyFailureKind.PARSE.value
+    detail: str = ""
+    attempts: int = 1
+    finish_reason: Optional[str] = None
+    excerpt: Optional[str] = None
 
 
 ClassifyResult = Union[dict[str, Any], ClassifyFailure]
@@ -83,7 +85,7 @@ class EscalationFn(Protocol):
     ) -> None: ...
 
 
-def _create_gh_issue(title: str, body: str) -> bool:
+def _create_gh_issue(title: str, body: str, *, what: str = "escalation") -> bool:
     try:
         subprocess.run(
             ["gh", "issue", "create", "--title", title, "--body", body],
@@ -94,7 +96,7 @@ def _create_gh_issue(title: str, body: str) -> bool:
         )
         return True
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        logger.warning("  escalation failed: %s", e)
+        logger.warning("  %s failed: %s", what, e)
         return False
 
 
@@ -111,10 +113,19 @@ def _report_extraction_failures(failures: list[ExtractionFailure]) -> None:
 
 def _report_llm_failures(failures: list[LLMParseFailureEntry]) -> None:
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    title = f"LLM response failures: {day} ({len(failures)} entries)"
-    body = "\n".join(f"- **{f.source_id}** | {f.title} | {f.url}" for f in failures)
-    if _create_gh_issue(title, body):
+    body = "\n".join(
+        f"- **{f.source_id}** | {f.title} | {f.url} | kind={f.kind} | "
+        f"error={f.detail} | attempts={f.attempts}"
+        + (f" | finish_reason={f.finish_reason}" if f.finish_reason else "")
+        + (f" | excerpt={f.excerpt}" if f.excerpt else "")
+        for f in failures
+    )
+    if _create_gh_issue(f"LLM failures: {day} ({len(failures)} entries)", body):
         logger.info("  LLM failures issue created (%d entries)", len(failures))
+
+
+def _notify_llm_config_failure(detail: str) -> None:
+    _file_gh_issue("LLM configuration failure", detail, what="configuration")
 
 
 def _build_audit_feedback_text(
@@ -157,17 +168,8 @@ def _audit_passed(result: AuditResult) -> bool:
 
 
 def _file_gh_issue(title: str, body: str, *, what: str) -> None:
-    try:
-        subprocess.run(
-            ["gh", "issue", "create", "--title", title, "--body", body],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=30,
-        )
+    if _create_gh_issue(title, body, what=what):
         logger.info("  %s issue created", what)
-    except (subprocess.CalledProcessError, FileNotFoundError) as e:
-        logger.warning("  %s failed: %s", what, e)
 
 
 def _audit_issue_open(url: str) -> bool:
@@ -248,10 +250,6 @@ def _escalate_failure(
     if errors:
         body += f"\n\n### Audit errors\n\n```\n{errors}\n```"
     _file_gh_issue(title, body, what="escalation")
-
-
-def _should_report_llm_failures(failed: int, attempted: int) -> bool:
-    return failed > 0 and failed / attempted >= LLM_FAILURE_RATE_THRESHOLD
 
 
 def _notify_auth_failure(source_id: str, env_var: str) -> None:
@@ -400,7 +398,7 @@ def run_pipeline(
     }
     failures: list[ExtractionFailure] = []
     llm_failures: list[LLMParseFailureEntry] = []
-    classify_attempts = 0
+    config_failure: Optional[str] = None
 
     for src in sources:
         logger.info("[%s]", src.id)
@@ -510,26 +508,28 @@ def run_pipeline(
                 stats["skipped"] += 1
                 continue
 
-            classify_attempts += 1
+            title = entry.get("title", "")
             result = classify_fn(text, entry)
             if isinstance(result, ClassifyFailure):
-                if result.kind is ClassifyFailureKind.PARSE:
-                    stats["llm_failed"] += 1
-                    llm_failures.append(
-                        LLMParseFailureEntry(src.id, entry.get("title", ""), url)
-                    )
-                    logger.warning(
-                        "  [!] LLM response failure for %s: %s",
-                        entry.get("title", ""),
-                        url,
-                    )
-                else:
-                    logger.info(
-                        "  skipping (LLM %s): %s",
-                        result.kind.value,
-                        entry.get("title", "")[:60],
-                    )
+                if result.kind is ClassifyFailureKind.NO_API_KEY:
                     stats["skipped"] += 1
+                    config_failure = config_failure or result.detail or "no API key"
+                    logger.info("  skipping (LLM %s): %s", result.kind.value, url)
+                    continue
+                stats["llm_failed"] += 1
+                llm_failures.append(
+                    LLMParseFailureEntry(
+                        src.id,
+                        title,
+                        url,
+                        result.kind.value,
+                        result.detail,
+                        result.attempts,
+                        result.finish_reason,
+                        result.excerpt,
+                    )
+                )
+                logger.warning("  [!] LLM %s: %s %s", result.kind.value, title, url)
                 continue
 
             if result.get("domain") == OUT_OF_SCOPE:
@@ -581,7 +581,9 @@ def run_pipeline(
     if not dry_run:
         if failures:
             report_fn(failures)
-        if _should_report_llm_failures(len(llm_failures), classify_attempts):
+        if llm_failures:
             llm_report_fn(llm_failures)
+        if config_failure is not None:
+            _notify_llm_config_failure(config_failure)
 
     return stats
