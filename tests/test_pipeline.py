@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
 from unittest.mock import MagicMock
@@ -138,6 +139,77 @@ def make_promote_stub() -> tuple[list[Path], Any]:
     return calls, stub
 
 
+def make_write_stub(
+    path: Path = SAMPLE_DRAFT,
+) -> tuple[list[tuple[dict[str, Any], str]], Any]:
+    calls: list[tuple[dict[str, Any], str]] = []
+
+    def stub(result: dict[str, Any], url: str) -> Path:
+        calls.append((result, url))
+        return path
+
+    return calls, stub
+
+
+def make_changed_draft_paths(
+    tmp_path: Path,
+) -> tuple[Path, Path, dict[str, Any]]:
+    old_draft = tmp_path / "drafts" / "b" / "c.md"
+    old_draft.parent.mkdir(parents=True)
+    old_draft.write_text("old draft")
+    new_draft = tmp_path / "drafts" / "x" / "y.md"
+    new_draft.parent.mkdir(parents=True)
+    new_result = dict(SAMPLE_RESULT, domain="x", subdomain="y", concept="z")
+    return old_draft, new_draft, new_result
+
+
+@dataclass
+class ChangedDraftRetry:
+    outcome: Any
+    new_result: dict[str, Any]
+    writes: list[tuple[dict[str, Any], str]]
+    promote_calls: list[Path]
+    esc_calls: list[tuple[str, Path, str, str]]
+    old_draft: Path
+    new_draft: Path
+
+
+def run_changed_draft_retry(
+    tmp_path: Path,
+    *,
+    ca_audit_fn: Callable[..., AuditResult],
+    co_audit_fn: Callable[..., AuditResult],
+) -> ChangedDraftRetry:
+    from kb_pipeline.pipeline import _audit_with_retry
+
+    old_draft, new_draft, new_result = make_changed_draft_paths(tmp_path)
+    writes, write_fn = make_write_stub(new_draft)
+    promote_calls, promote_fn = make_promote_stub()
+    esc_calls, esc_fn = make_escalation_stub()
+    outcome = _audit_with_retry(
+        SAMPLE_RESULT,
+        SAMPLE_TEXT,
+        SAMPLE_URL,
+        SAMPLE_META,
+        old_draft,
+        classify_fn=lambda text, meta, audit_feedback=None: dict(new_result),
+        ca_audit_fn=ca_audit_fn,
+        co_audit_fn=co_audit_fn,
+        promote_fn=promote_fn,
+        write_draft_fn=write_fn,
+        escalation_fn=esc_fn,
+    )
+    return ChangedDraftRetry(
+        outcome=outcome,
+        new_result=new_result,
+        writes=writes,
+        promote_calls=promote_calls,
+        esc_calls=esc_calls,
+        old_draft=old_draft,
+        new_draft=new_draft,
+    )
+
+
 class TestAuditWithRetry:
     def test_all_audits_pass_first_try(self) -> None:
         from kb_pipeline.pipeline import (
@@ -221,6 +293,7 @@ class TestAuditWithRetry:
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
+        _, write_fn = make_write_stub()
         co_stub = CountedAuditStub(
             {
                 "pass": False,
@@ -239,6 +312,7 @@ class TestAuditWithRetry:
             ca_audit_fn=stub_audit_pass,
             co_audit_fn=co_stub,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
@@ -246,6 +320,102 @@ class TestAuditWithRetry:
         assert promote_calls == [SAMPLE_DRAFT]
         assert esc_calls == []
         assert co_stub.call_count == 2
+
+    def test_retry_rewrites_draft_and_promotes_latest_path(self, tmp_path) -> None:
+        from kb_pipeline.pipeline import PROMOTED
+
+        ca_seen: list[dict[str, Any]] = []
+
+        def capture_ca(
+            data: Any,
+            source_text: str,
+            *,
+            meta: Optional[dict[str, Any]] = None,
+        ) -> AuditResult:
+            ca_seen.append(data)
+            return {"pass": True}
+
+        co_stub = CountedAuditStub(
+            {
+                "pass": False,
+                "issues": [{"field": "summary", "description": "wrong summary"}],
+            },
+            {"pass": True},
+        )
+        result = run_changed_draft_retry(
+            tmp_path,
+            ca_audit_fn=capture_ca,
+            co_audit_fn=co_stub,
+        )
+
+        assert result.outcome == PROMOTED
+        assert result.writes == [(result.new_result, SAMPLE_URL)]
+        assert ca_seen == [SAMPLE_RESULT, result.new_result]
+        assert co_stub.call_count == 2
+        assert result.promote_calls == [result.new_draft]
+        assert result.esc_calls == []
+        assert not result.old_draft.exists()
+
+    def test_retry_escalates_with_latest_draft_path(self, tmp_path) -> None:
+        from kb_pipeline.pipeline import ESCALATED
+
+        result = run_changed_draft_retry(
+            tmp_path,
+            ca_audit_fn=stub_audit_fail,
+            co_audit_fn=stub_audit_fail,
+        )
+
+        assert result.outcome == ESCALATED
+        assert result.writes == [
+            (result.new_result, SAMPLE_URL),
+            (result.new_result, SAMPLE_URL),
+        ]
+        assert result.promote_calls == []
+        assert result.esc_calls == [
+            (
+                SAMPLE_URL,
+                result.new_draft,
+                "[Classification]\n- summary: test issue\n\n"
+                "[Content]\n- summary: test issue",
+                "",
+            )
+        ]
+        assert not result.old_draft.exists()
+
+    def test_failed_retry_result_does_not_rewrite_draft(self) -> None:
+        from kb_pipeline.pipeline import ESCALATED, _audit_with_retry
+
+        writes, write_fn = make_write_stub()
+        promote_calls, promote_fn = make_promote_stub()
+        esc_calls, esc_fn = make_escalation_stub()
+
+        outcome = _audit_with_retry(
+            SAMPLE_RESULT,
+            SAMPLE_TEXT,
+            SAMPLE_URL,
+            SAMPLE_META,
+            SAMPLE_DRAFT,
+            classify_fn=lambda *args, **kwargs: ClassifyFailure(
+                ClassifyFailureKind.PARSE, "parse failed"
+            ),
+            ca_audit_fn=stub_audit_pass,
+            co_audit_fn=stub_audit_fail,
+            promote_fn=promote_fn,
+            write_draft_fn=write_fn,
+            escalation_fn=esc_fn,
+        )
+
+        assert outcome == ESCALATED
+        assert writes == []
+        assert promote_calls == []
+        assert esc_calls == [
+            (
+                SAMPLE_URL,
+                SAMPLE_DRAFT,
+                "[Content]\n- summary: test issue",
+                "",
+            )
+        ]
 
     def test_classification_fails_once_then_passes(self) -> None:
         from kb_pipeline.pipeline import (
@@ -255,6 +425,7 @@ class TestAuditWithRetry:
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
+        _, write_fn = make_write_stub()
         ca_stub = CountedAuditStub(
             {
                 "pass": False,
@@ -273,6 +444,7 @@ class TestAuditWithRetry:
             ca_audit_fn=ca_stub,
             co_audit_fn=stub_audit_pass,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
@@ -289,12 +461,10 @@ class TestAuditWithRetry:
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
+        writes, write_fn = make_write_stub()
         ca_stub = CountedAuditStub({"pass": True})
         co_stub = CountedAuditStub(
-            {
-                "pass": False,
-                "issues": [{"field": "summary", "description": "bad summary"}],
-            },
+            AuditFailure("audit call broke"),
             {"pass": True},
         )
 
@@ -308,12 +478,15 @@ class TestAuditWithRetry:
             ca_audit_fn=ca_stub,
             co_audit_fn=co_stub,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
         assert ok == PROMOTED
+        assert writes == []
         assert promote_calls == [SAMPLE_DRAFT]
-        # classification ran once (not retried), content ran twice (failed then retried)
+        # A broken content audit supplies no feedback, so no reclassification
+        # or draft rewrite occurs and only the failing content audit reruns.
         assert ca_stub.call_count == 1
         assert co_stub.call_count == 2
 
@@ -325,6 +498,7 @@ class TestAuditWithRetry:
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
+        _, write_fn = make_write_stub()
 
         ok = _audit_with_retry(
             SAMPLE_RESULT,
@@ -336,6 +510,7 @@ class TestAuditWithRetry:
             ca_audit_fn=stub_audit_fail,
             co_audit_fn=stub_audit_fail,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
@@ -418,6 +593,7 @@ class TestAuditWithRetry:
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
         classify = TrackingClassify()
+        _, write_fn = make_write_stub()
 
         ok = _audit_with_retry(
             SAMPLE_RESULT,
@@ -429,6 +605,7 @@ class TestAuditWithRetry:
             ca_audit_fn=stub_audit_fail,
             co_audit_fn=stub_audit_pass,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
@@ -445,6 +622,7 @@ class TestAuditWithRetry:
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
         classify = TrackingClassify()
+        _, write_fn = make_write_stub()
 
         ok = _audit_with_retry(
             SAMPLE_RESULT,
@@ -456,6 +634,7 @@ class TestAuditWithRetry:
             ca_audit_fn=stub_audit_error,
             co_audit_fn=stub_audit_fail,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
@@ -475,6 +654,7 @@ class TestAuditWithRetry:
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
+        _, write_fn = make_write_stub()
         co_stub = CountedAuditStub(
             {
                 "pass": False,
@@ -496,6 +676,7 @@ class TestAuditWithRetry:
             ca_audit_fn=stub_audit_pass,
             co_audit_fn=co_stub,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
@@ -518,6 +699,7 @@ class TestAuditRerollToOutOfScope:
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
+        writes, write_fn = make_write_stub()
 
         def reroll_out_of_scope(
             text: str, meta: dict[str, Any], audit_feedback: Optional[str] = None
@@ -534,10 +716,12 @@ class TestAuditRerollToOutOfScope:
             ca_audit_fn=stub_audit_pass,
             co_audit_fn=stub_audit_fail,
             promote_fn=promote_fn,
+            write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
         assert outcome == REJECTED
+        assert writes == []
         assert promote_calls == []
         assert esc_calls == []
         assert not draft.exists()
