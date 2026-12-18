@@ -453,7 +453,7 @@ class TestAuditWithRetry:
         assert esc_calls == []
         assert ca_stub.call_count == 2
 
-    def test_surgical_retry_only_failing_audit_reruns(self) -> None:
+    def test_retry_reclassifies_and_reaudits_both_audits(self) -> None:
         from kb_pipeline.pipeline import (
             PROMOTED,
             _audit_with_retry,
@@ -464,7 +464,10 @@ class TestAuditWithRetry:
         writes, write_fn = make_write_stub()
         ca_stub = CountedAuditStub({"pass": True})
         co_stub = CountedAuditStub(
-            AuditFailure("audit call broke"),
+            {
+                "pass": False,
+                "issues": [{"field": "summary", "description": "wrong summary"}],
+            },
             {"pass": True},
         )
 
@@ -483,11 +486,9 @@ class TestAuditWithRetry:
         )
 
         assert ok == PROMOTED
-        assert writes == []
+        assert writes == [(SAMPLE_RESULT, SAMPLE_URL)]
         assert promote_calls == [SAMPLE_DRAFT]
-        # A broken content audit supplies no feedback, so no reclassification
-        # or draft rewrite occurs and only the failing content audit reruns.
-        assert ca_stub.call_count == 1
+        assert ca_stub.call_count == 2
         assert co_stub.call_count == 2
 
     def test_always_fails_escalates(self) -> None:
@@ -532,6 +533,8 @@ class TestAuditWithRetry:
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
         classify = TrackingClassify()
+        ca_stub = CountedAuditStub(AuditFailure("audit call broke"))
+        co_stub = CountedAuditStub(AuditFailure("audit call broke"))
 
         ok = _audit_with_retry(
             SAMPLE_RESULT,
@@ -540,17 +543,17 @@ class TestAuditWithRetry:
             SAMPLE_META,
             SAMPLE_DRAFT,
             classify_fn=classify,
-            ca_audit_fn=stub_audit_error,
-            co_audit_fn=stub_audit_error,
+            ca_audit_fn=ca_stub,
+            co_audit_fn=co_stub,
             promote_fn=promote_fn,
             escalation_fn=esc_fn,
         )
 
         assert ok == ESCALATED
         assert promote_calls == []
-        # A broken audit supplies no actionable feedback, so reclassification
-        # must never run; the same call is retried instead.
         assert classify.calls == []
+        assert ca_stub.call_count == 1
+        assert co_stub.call_count == 1
         assert len(esc_calls) == 1
         _, _, feedback, errors = esc_calls[0]
         assert feedback == ""
@@ -616,13 +619,20 @@ class TestAuditWithRetry:
         assert errors == ""
         assert feedback == expected
 
-    def test_mixed_failure_reclassifies_on_issues_and_records_error(self) -> None:
+    def test_mixed_failure_and_error_escalates_without_retry(self) -> None:
         from kb_pipeline.pipeline import ESCALATED, _audit_with_retry
 
         promote_calls, promote_fn = make_promote_stub()
         esc_calls, esc_fn = make_escalation_stub()
         classify = TrackingClassify()
         _, write_fn = make_write_stub()
+        ca_stub = CountedAuditStub(AuditFailure("audit call broke"))
+        co_stub = CountedAuditStub(
+            {
+                "pass": False,
+                "issues": [{"field": "summary", "description": "test issue"}],
+            }
+        )
 
         ok = _audit_with_retry(
             SAMPLE_RESULT,
@@ -631,19 +641,19 @@ class TestAuditWithRetry:
             SAMPLE_META,
             SAMPLE_DRAFT,
             classify_fn=classify,
-            ca_audit_fn=stub_audit_error,
-            co_audit_fn=stub_audit_fail,
+            ca_audit_fn=ca_stub,
+            co_audit_fn=co_stub,
             promote_fn=promote_fn,
             write_draft_fn=write_fn,
             escalation_fn=esc_fn,
         )
 
         assert ok == ESCALATED
-        assert len(classify.calls) == 2
-        expected_feedback = "[Content]\n- summary: test issue"
-        assert classify.calls == [expected_feedback, expected_feedback]
+        assert classify.calls == []
+        assert ca_stub.call_count == 1
+        assert co_stub.call_count == 1
         _, _, feedback, errors = esc_calls[0]
-        assert feedback == expected_feedback
+        assert feedback == ""
         assert errors == "[Classification] audit call broke"
 
     def test_max_retries_is_two(self) -> None:
@@ -2150,6 +2160,47 @@ class TestEscalateFailureDedupe:
         assert len(calls) == 2  # list + view, no create
         assert "skipping creation" in caplog.text
 
+    def test_open_audit_call_failure_issue_does_not_suppress_exhaustion(
+        self, monkeypatch
+    ) -> None:
+        from kb_pipeline.pipeline import _escalate_failure
+
+        calls: list[list[str]] = []
+        fake_run = self._make_fake_run(
+            calls,
+            listing_stdout="#43\tAudit call failure: test.md\topen\t",
+            view_body=f"**URL:** {SAMPLE_URL}\n",
+        )
+        monkeypatch.setattr("kb_pipeline.pipeline.subprocess.run", fake_run)
+
+        _escalate_failure(SAMPLE_URL, SAMPLE_DRAFT, "feedback")
+
+        assert calls == [
+            [
+                "gh",
+                "issue",
+                "list",
+                "--search",
+                'in:title "Audit exhaustion"',
+                "--state",
+                "open",
+                "--limit",
+                "100",
+            ],
+            [
+                "gh",
+                "issue",
+                "create",
+                "--title",
+                f"Audit exhaustion: {SAMPLE_DRAFT.name}",
+                "--body",
+                f"## Pipeline halted — audit retries exhausted\n\n"
+                f"- **Entry path:** `{SAMPLE_DRAFT}`\n"
+                f"- **URL:** {SAMPLE_URL}\n\n"
+                f"### Combined audit feedback\n\n```\nfeedback\n```",
+            ],
+        ]
+
     def test_no_open_issue_creates_issue(self, monkeypatch) -> None:
         from kb_pipeline.pipeline import _escalate_failure
 
@@ -2200,6 +2251,123 @@ class TestEscalateFailureDedupe:
         body = create[create.index("--body") + 1]
         assert "test issue" in body
         assert "### Audit errors" not in body
+
+    def test_audit_call_failure_creates_distinct_issue(self, monkeypatch) -> None:
+        from kb_pipeline.pipeline import (
+            _AuditCallFailureFeedback,
+            _escalate_failure,
+        )
+
+        calls: list[list[str]] = []
+        fake_run = self._make_fake_run(calls, listing_stdout="")
+        monkeypatch.setattr("kb_pipeline.pipeline.subprocess.run", fake_run)
+
+        _escalate_failure(
+            SAMPLE_URL,
+            SAMPLE_DRAFT,
+            _AuditCallFailureFeedback(),
+            errors="[Classification] audit call broke",
+        )
+
+        create = next(cmd for cmd in calls if cmd[:3] == ["gh", "issue", "create"])
+        assert (
+            create[create.index("--title") + 1],
+            create[create.index("--body") + 1],
+        ) == (
+            f"Audit call failure: {SAMPLE_DRAFT.name}",
+            f"## Pipeline halted — audit call failed\n\n"
+            f"- **Entry path:** `{SAMPLE_DRAFT}`\n"
+            f"- **URL:** {SAMPLE_URL}\n\n"
+            f"### Audit error detail\n\n"
+            f"```\n[Classification] audit call broke\n```",
+        )
+
+    def test_audit_with_retry_default_escalation_creates_call_failure_issue(
+        self, monkeypatch
+    ) -> None:
+        from kb_pipeline.pipeline import ESCALATED, _audit_with_retry
+
+        calls: list[list[str]] = []
+        fake_run = self._make_fake_run(calls, listing_stdout="")
+        monkeypatch.setattr("kb_pipeline.pipeline.subprocess.run", fake_run)
+        promote_calls, promote_fn = make_promote_stub()
+
+        outcome = _audit_with_retry(
+            SAMPLE_RESULT,
+            SAMPLE_TEXT,
+            SAMPLE_URL,
+            SAMPLE_META,
+            SAMPLE_DRAFT,
+            ca_audit_fn=stub_audit_error,
+            co_audit_fn=stub_audit_error,
+            promote_fn=promote_fn,
+        )
+
+        assert outcome == ESCALATED
+        assert promote_calls == []
+        assert calls == [
+            [
+                "gh",
+                "issue",
+                "create",
+                "--title",
+                f"Audit call failure: {SAMPLE_DRAFT.name}",
+                "--body",
+                f"## Pipeline halted — audit call failed\n\n"
+                f"- **Entry path:** `{SAMPLE_DRAFT}`\n"
+                f"- **URL:** {SAMPLE_URL}\n\n"
+                f"### Audit error detail\n\n"
+                f"```\n"
+                f"[Classification] audit call broke\n"
+                f"[Content] audit call broke\n"
+                f"```",
+            ]
+        ]
+
+    def test_wrapped_escalation_receives_distinct_audit_call_failure(
+        self, monkeypatch
+    ) -> None:
+        from kb_pipeline.pipeline import ESCALATED, _audit_with_retry, _escalate_failure
+
+        calls: list[list[str]] = []
+        fake_run = self._make_fake_run(calls, listing_stdout="")
+        monkeypatch.setattr("kb_pipeline.pipeline.subprocess.run", fake_run)
+
+        def wrapped(
+            url: str, entry_path: Path, feedback: str, *, errors: str = ""
+        ) -> None:
+            _escalate_failure(url, entry_path, feedback, errors=errors)
+
+        outcome = _audit_with_retry(
+            SAMPLE_RESULT,
+            SAMPLE_TEXT,
+            SAMPLE_URL,
+            SAMPLE_META,
+            SAMPLE_DRAFT,
+            ca_audit_fn=stub_audit_error,
+            co_audit_fn=stub_audit_error,
+            escalation_fn=wrapped,
+        )
+
+        assert outcome == ESCALATED
+        assert calls == [
+            [
+                "gh",
+                "issue",
+                "create",
+                "--title",
+                f"Audit call failure: {SAMPLE_DRAFT.name}",
+                "--body",
+                f"## Pipeline halted — audit call failed\n\n"
+                f"- **Entry path:** `{SAMPLE_DRAFT}`\n"
+                f"- **URL:** {SAMPLE_URL}\n\n"
+                f"### Audit error detail\n\n"
+                f"```\n"
+                f"[Classification] audit call broke\n"
+                f"[Content] audit call broke\n"
+                f"```",
+            ]
+        ]
 
     def test_gh_failure_degrades_to_creating_issue(self, monkeypatch, caplog) -> None:
         from kb_pipeline.pipeline import _escalate_failure

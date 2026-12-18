@@ -219,7 +219,7 @@ class TestRunAuditPostFn:
         _run_audit("audit prompt", post_fn=post)
         assert len(bodies) == 1
         assert bodies[0]["thinking"] == {"type": "disabled"}
-        assert bodies[0]["max_tokens"] == 2000
+        assert bodies[0]["max_tokens"] == 4000
         assert bodies[0]["response_format"] == {"type": "json_object"}
         assert bodies[0]["temperature"] == 0.1
 
@@ -257,10 +257,83 @@ class TestRunAuditPostFn:
         assert_audit_failure(_run_audit("p", post_fn=post))
 
     def test_post_fn_exception_is_not_a_pass(self):
+        calls = 0
+
         def post(*args, **kwargs):
+            nonlocal calls
+            calls += 1
             raise requests.RequestException("boom")
 
         assert_audit_failure(_run_audit("p", post_fn=post))
+        assert calls == 1
+
+    def test_malformed_twice_then_valid_retries_with_corrective_prompt(self):
+        prompts: list[str] = []
+        responses = iter(["not json", '{"pass": }', json.dumps({"pass": True})])
+
+        def audit_fn(prompt: str) -> str:
+            prompts.append(prompt)
+            return next(responses)
+
+        result = _run_audit("audit prompt", audit_fn=audit_fn)
+
+        assert result == {"pass": True}
+        assert prompts == [
+            "audit prompt",
+            "audit prompt\n\nYour previous response was not valid JSON: "
+            "`Expecting value: line 1 column 1 (char 0)`. "
+            "Return exactly one JSON object.",
+            "audit prompt\n\nYour previous response was not valid JSON: "
+            "`Expecting value: line 1 column 10 (char 9)`. "
+            "Return exactly one JSON object.",
+        ]
+
+    def test_always_malformed_returns_failure_with_attempt_and_error_detail(self):
+        calls = 0
+
+        def audit_fn(prompt: str) -> str:
+            nonlocal calls
+            calls += 1
+            return "not json"
+
+        result = _run_audit("audit prompt", audit_fn=audit_fn)
+
+        assert result == AuditFailure(
+            "audit parse failed after 3 attempts: "
+            "Expecting value: line 1 column 1 (char 0) | "
+            "len(content)=8 | content_excerpt='not json'"
+        )
+        assert calls == 3
+
+    def test_audit_fn_non_parse_exception_is_not_retried(self):
+        calls = 0
+
+        def audit_fn(prompt: str) -> str:
+            nonlocal calls
+            calls += 1
+            raise KeyError("audit_fn bug")
+
+        result = _run_audit("audit prompt", audit_fn=audit_fn)
+
+        assert result == AuditFailure("'audit_fn bug'")
+        assert calls == 1
+
+    def test_post_fn_failure_reason_includes_response_diagnostics(self):
+        content = '{"pass": true'
+        body = _body(
+            content,
+            finish_reason="length",
+            usage={"completion_tokens": 4000},
+        )
+
+        result = _run_audit("p", post_fn=lambda *a, **k: _StubPost(body))
+
+        assert result == AuditFailure(
+            "audit parse failed after 3 attempts: "
+            "Expecting ',' delimiter: line 1 column 14 (char 13) | "
+            "len(content)=13 | content_excerpt='{\"pass\": true' | "
+            "finish_reason='length' | usage={'completion_tokens': 4000}"
+        )
 
 
 class TestRunAuditFailureShape:
