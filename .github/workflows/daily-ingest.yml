@@ -34,7 +34,7 @@ jobs:
           pip install --upgrade pip
           pip install -e ".[dev]"
 
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v6
         with:
           path: ~/.kb-pipeline/state.json
           key: kb-state-v2-${{ github.run_id }}
@@ -70,7 +70,7 @@ jobs:
           ARGS="$ARGS --audit"
           bash scripts/daily-ingest.sh $ARGS
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: always()
         with:
           path: ~/.kb-pipeline/state.json
