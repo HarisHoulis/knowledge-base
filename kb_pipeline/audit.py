@@ -18,9 +18,8 @@ class AuditFailure:
 AuditResult = Union[dict[str, Any], AuditFailure]
 
 CLASSIFICATION_AUDIT_PROMPT = """You are a classification audit assistant. Your job \
-is to verify that the assigned domain, subdomain, and concept are appropriate \
-for the source text.
-
+is to verify that the assigned domain, subdomain, and concept are appropriate for \
+the source text.
 Source text:
 {source_text}
 
@@ -36,10 +35,8 @@ Check:
 4. Does the concept name accurately describe the main topic?
 
 Output ONLY valid JSON with no markdown formatting, using this schema:
-{{"pass": true}}
-or
-{{"pass": false, "issues": [{{"field": "domain|subdomain|concept", \
-"description": "specific issue"}}]}}"""
+{{"pass": true}} or {{"pass": false, "issues": [\
+{{"field": "domain|subdomain|concept", "description": "specific issue"}}]}}"""
 
 CONTENT_AUDIT_PROMPT = """You are a content audit assistant. Your job is to verify \
 that a draft summary accurately reflects the source text.
@@ -50,17 +47,26 @@ Source text:
 Draft summary:
 {summary}
 
-Check the draft summary against the source text for:
-1. Hallucinations — claims not supported by the source text
+Check the draft summary against the source metadata and source text for:
+1. Hallucinations — claims not supported by the source metadata or source text
 2. Critical omissions — important information from the source that is \
 missing from the summary
 3. Distortions — claims that misrepresent what the source says
 
 Output ONLY valid JSON with no markdown formatting, using this schema:
-{{"pass": true}}
-or
-{{"pass": false, "issues": [{{"field": "summary", "description": \
-"specific issue"}}]}}"""
+{{"pass": true}} or {{"pass": false, "issues": [\
+{{"field": "summary", "description": "specific issue"}}]}}"""
+
+
+def _source_with_metadata(meta: Optional[dict[str, Any]], source_text: str) -> str:
+    meta = meta or {}
+    return (
+        "Source metadata (trusted source evidence — attributions, names, and dates "
+        "present here are legitimate and must not be reported as unsupported):\n"
+        f"Title: {meta.get('title', '')}\nAuthor: {meta.get('author', '')}\n"
+        f"URL: {meta.get('link', '')}\nDate: {meta.get('published', '')}\n\n"
+        f"{source_text[:15000]}"
+    )
 
 
 def _call_llm(
@@ -94,10 +100,11 @@ def classification_audit(
     data: dict[str, Any],
     source_text: str,
     *,
+    meta: Optional[dict[str, Any]] = None,
     audit_fn: Optional[Callable[[str], str]] = None,
 ) -> AuditResult:
     prompt = CLASSIFICATION_AUDIT_PROMPT.format(
-        source_text=source_text[:15000],
+        source_text=_source_with_metadata(meta, source_text),
         domain=data.get("domain", ""),
         subdomain=data.get("subdomain", ""),
         concept=data.get("concept", ""),
@@ -109,11 +116,12 @@ def content_audit(
     data: dict[str, Any],
     source_text: str,
     *,
+    meta: Optional[dict[str, Any]] = None,
     audit_fn: Optional[Callable[[str], str]] = None,
 ) -> AuditResult:
     summary = data.get("summary", "")
     prompt = CONTENT_AUDIT_PROMPT.format(
-        source_text=source_text[:15000], summary=summary
+        source_text=_source_with_metadata(meta, source_text), summary=summary
     )
     return _run_audit(prompt, audit_fn)
 
