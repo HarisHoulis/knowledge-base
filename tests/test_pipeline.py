@@ -70,6 +70,25 @@ def stub_classify_request_fail(
     return ClassifyFailure(ClassifyFailureKind.REQUEST, "connection reset")
 
 
+def stub_classify_validation_fail(
+    text: str, meta: dict[str, Any], audit_feedback: Optional[str] = None
+) -> ClassifyFailure:
+    return ClassifyFailure(
+        ClassifyFailureKind.VALIDATION,
+        "missing 'domain'",
+        attempts=3,
+        finish_reason="stop",
+        usage={"completion_tokens": 12},
+        excerpt='{"subdomain": "b"}',
+    )
+
+
+def stub_classify_no_key(
+    text: str, meta: dict[str, Any], audit_feedback: Optional[str] = None
+) -> ClassifyFailure:
+    return ClassifyFailure(ClassifyFailureKind.NO_API_KEY, "LLM_API_KEY not set")
+
+
 def make_one_failure_classify() -> Any:
     calls = 0
 
@@ -1449,7 +1468,7 @@ class TestRunPipelineLLMFailures:
     def test_parse_failure_increments_llm_failed_and_logs_entry(
         self, monkeypatch, caplog
     ) -> None:
-        from kb_pipeline.pipeline import run_pipeline
+        from kb_pipeline.pipeline import LLMParseFailureEntry, run_pipeline
 
         _patch_live_run(monkeypatch)
         self._patch_long_extract(monkeypatch)
@@ -1458,6 +1477,7 @@ class TestRunPipelineLLMFailures:
             _make_rss_fetch_stub([_rss_entry("https://example.com/a", "Alpha")]),
         )
         caplog.set_level("WARNING")
+        reported: list[list[Any]] = []
 
         stats = run_pipeline(
             dry_run=False,
@@ -1465,7 +1485,7 @@ class TestRunPipelineLLMFailures:
             fetch_url_text_fn=lambda url: "",
             classify_fn=stub_classify_fail,
             report_fn=lambda failures: None,
-            llm_report_fn=lambda failures: None,
+            llm_report_fn=lambda failures: reported.append(failures),
         )
 
         assert stats == {
@@ -1476,11 +1496,25 @@ class TestRunPipelineLLMFailures:
             "failed": 0,
             "llm_failed": 1,
         }
+        assert reported == [
+            [
+                LLMParseFailureEntry(
+                    "test",
+                    "Alpha",
+                    "https://example.com/a",
+                    "parse",
+                    "parse failed",
+                    1,
+                    None,
+                    None,
+                )
+            ]
+        ]
         assert "Alpha" in caplog.text
         assert "https://example.com/a" in caplog.text
 
-    def test_failure_rate_crossing_threshold_files_one_issue(self, monkeypatch) -> None:
-        from kb_pipeline.pipeline import run_pipeline
+    def test_multiple_failures_aggregate_into_one_issue(self, monkeypatch) -> None:
+        from kb_pipeline.pipeline import LLMParseFailureEntry, run_pipeline
 
         _patch_live_run(monkeypatch)
         self._patch_long_extract(monkeypatch)
@@ -1513,14 +1547,33 @@ class TestRunPipelineLLMFailures:
             "failed": 0,
             "llm_failed": 2,
         }
-        assert len(reported) == 1
-        assert [(f.source_id, f.title, f.url) for f in reported[0]] == [
-            ("test", "Alpha", "https://example.com/a"),
-            ("test", "Beta", "https://example.com/b"),
+        assert reported == [
+            [
+                LLMParseFailureEntry(
+                    "test",
+                    "Alpha",
+                    "https://example.com/a",
+                    "parse",
+                    "parse failed",
+                    1,
+                    None,
+                    None,
+                ),
+                LLMParseFailureEntry(
+                    "test",
+                    "Beta",
+                    "https://example.com/b",
+                    "parse",
+                    "parse failed",
+                    1,
+                    None,
+                    None,
+                ),
+            ]
         ]
 
-    def test_failure_rate_below_threshold_files_no_issue(self, monkeypatch) -> None:
-        from kb_pipeline.pipeline import run_pipeline
+    def test_single_failure_is_always_reported(self, monkeypatch) -> None:
+        from kb_pipeline.pipeline import LLMParseFailureEntry, run_pipeline
 
         _patch_live_run(monkeypatch)
         self._patch_long_extract(monkeypatch)
@@ -1551,51 +1604,66 @@ class TestRunPipelineLLMFailures:
             "failed": 0,
             "llm_failed": 1,
         }
-        assert reported == []
+        assert reported == [
+            [
+                LLMParseFailureEntry(
+                    "test",
+                    "Post 0",
+                    "https://example.com/0",
+                    "parse",
+                    "parse failed",
+                    1,
+                    None,
+                    None,
+                )
+            ]
+        ]
 
-    def test_failure_rate_at_threshold_files_issue(self, monkeypatch) -> None:
+    def test_validation_failure_reported_with_diagnostics(self, monkeypatch) -> None:
         from kb_pipeline.pipeline import LLMParseFailureEntry, run_pipeline
 
         _patch_live_run(monkeypatch)
         self._patch_long_extract(monkeypatch)
-        monkeypatch.setattr("kb_pipeline.pipeline.LLM_FAILURE_RATE_THRESHOLD", 0.5)
         monkeypatch.setattr(
             "kb_pipeline.pipeline.fetch_rss",
-            _make_rss_fetch_stub(
-                [
-                    _rss_entry("https://example.com/a", "Alpha"),
-                    _rss_entry("https://example.com/b", "Beta"),
-                ]
-            ),
+            _make_rss_fetch_stub([_rss_entry("https://example.com/a", "Alpha")]),
         )
-
         reported: list[list[Any]] = []
 
         stats = run_pipeline(
             dry_run=False,
             sources=[Source(id="test", type="rss", url="https://example.com/feed")],
             fetch_url_text_fn=lambda url: "",
-            classify_fn=make_one_failure_classify(),
+            classify_fn=stub_classify_validation_fail,
             report_fn=lambda failures: None,
             llm_report_fn=lambda failures: reported.append(failures),
         )
 
         assert stats == {
             "sources": 1,
-            "seen": 2,
-            "written": 1,
+            "seen": 1,
+            "written": 0,
             "skipped": 0,
             "failed": 0,
             "llm_failed": 1,
         }
         assert reported == [
-            [LLMParseFailureEntry("test", "Alpha", "https://example.com/a")]
+            [
+                LLMParseFailureEntry(
+                    "test",
+                    "Alpha",
+                    "https://example.com/a",
+                    "validation",
+                    "missing 'domain'",
+                    3,
+                    "stop",
+                    '{"subdomain": "b"}',
+                )
+            ]
         ]
 
-    def test_request_failure_counts_as_skipped_not_llm_failed(
-        self, monkeypatch
-    ) -> None:
-        from kb_pipeline.pipeline import run_pipeline
+    def test_request_failure_is_reported_not_skipped(self, monkeypatch) -> None:
+        from kb_pipeline.pipeline import LLMParseFailureEntry, run_pipeline
 
         _patch_live_run(monkeypatch)
         self._patch_long_extract(monkeypatch)
@@ -1619,11 +1687,106 @@ class TestRunPipelineLLMFailures:
             "sources": 1,
             "seen": 1,
             "written": 0,
-            "skipped": 1,
+            "skipped": 0,
+            "failed": 0,
+            "llm_failed": 1,
+        }
+        assert reported == [
+            [
+                LLMParseFailureEntry(
+                    "test",
+                    "Alpha",
+                    "https://example.com/a",
+                    "request",
+                    "connection reset",
+                    1,
+                    None,
+                    None,
+                )
+            ]
+        ]
+
+    def test_no_api_key_files_single_configuration_failure(self, monkeypatch) -> None:
+        from kb_pipeline.pipeline import run_pipeline
+
+        calls: list[list[str]] = []
+        _patch_gh_run(monkeypatch, calls)
+        _patch_live_run(monkeypatch)
+        self._patch_long_extract(monkeypatch)
+        monkeypatch.setattr(
+            "kb_pipeline.pipeline.fetch_rss",
+            _make_rss_fetch_stub(
+                [
+                    _rss_entry("https://example.com/a", "Alpha"),
+                    _rss_entry("https://example.com/b", "Beta"),
+                ]
+            ),
+        )
+        reported: list[list[Any]] = []
+
+        stats = run_pipeline(
+            dry_run=False,
+            sources=[Source(id="test", type="rss", url="https://example.com/feed")],
+            fetch_url_text_fn=lambda url: "",
+            classify_fn=stub_classify_no_key,
+            report_fn=lambda failures: None,
+            llm_report_fn=lambda failures: reported.append(failures),
+        )
+
+        assert stats == {
+            "sources": 1,
+            "seen": 2,
+            "written": 0,
+            "skipped": 2,
             "failed": 0,
             "llm_failed": 0,
         }
         assert reported == []
+        assert len(calls) == 1
+        assert calls[0][:3] == ["gh", "issue", "create"]
+        assert calls[0][calls[0].index("--title") + 1] == ("LLM configuration failure")
+        assert calls[0][calls[0].index("--body") + 1] == "LLM_API_KEY not set"
+
+    def test_same_url_reported_again_without_cross_run_dedupe(
+        self, monkeypatch
+    ) -> None:
+        from kb_pipeline.pipeline import LLMParseFailureEntry, run_pipeline
+
+        _patch_live_run(monkeypatch)
+        self._patch_long_extract(monkeypatch)
+        monkeypatch.setattr(
+            "kb_pipeline.pipeline.load_state", lambda: {"processed_hashes": []}
+        )
+        monkeypatch.setattr(
+            "kb_pipeline.pipeline.fetch_rss",
+            _make_rss_fetch_stub([_rss_entry("https://example.com/a", "Alpha")]),
+        )
+
+        reported: list[list[Any]] = []
+        source = Source(id="test", type="rss", url="https://example.com/feed")
+        expected = [
+            LLMParseFailureEntry(
+                "test",
+                "Alpha",
+                "https://example.com/a",
+                "parse",
+                "parse failed",
+                1,
+                None,
+                None,
+            )
+        ]
+        for _ in range(2):
+            run_pipeline(
+                dry_run=False,
+                sources=[source],
+                fetch_url_text_fn=lambda url: "",
+                classify_fn=stub_classify_fail,
+                report_fn=lambda failures: None,
+                llm_report_fn=lambda failures: reported.append(failures),
+            )
+
+        assert reported == [expected, expected]
 
     def test_healthy_run_records_zero_and_files_no_issue(self, monkeypatch) -> None:
         from kb_pipeline.pipeline import run_pipeline
@@ -1667,10 +1830,22 @@ class TestReportLLMFailures:
         _report_llm_failures(
             [
                 LLMParseFailureEntry(
-                    "bytebytego", "The Paywalled Post", "https://example.com/1"
+                    "bytebytego",
+                    "The Paywalled Post",
+                    "https://example.com/1",
+                    "parse",
+                    "Expecting ',' delimiter",
+                    3,
+                    "stop",
+                    '{"domain": "android-kotlin"',
                 ),
                 LLMParseFailureEntry(
-                    "jake-wharton", "Kotlin Bits", "https://example.com/2"
+                    "jake-wharton",
+                    "Kotlin Bits",
+                    "https://example.com/2",
+                    "request",
+                    "connection reset",
+                    1,
                 ),
             ]
         )
@@ -1679,13 +1854,14 @@ class TestReportLLMFailures:
         args = calls[0]
         assert args[:3] == ["gh", "issue", "create"]
         title = args[args.index("--title") + 1]
-        assert re.fullmatch(
-            r"LLM response failures: \d{4}-\d{2}-\d{2} \(2 entries\)", title
-        )
+        assert re.fullmatch(r"LLM failures: \d{4}-\d{2}-\d{2} \(2 entries\)", title)
         body = args[args.index("--body") + 1]
         assert body.splitlines() == [
-            "- **bytebytego** | The Paywalled Post | https://example.com/1",
-            "- **jake-wharton** | Kotlin Bits | https://example.com/2",
+            "- **bytebytego** | The Paywalled Post | https://example.com/1 | "
+            "kind=parse | error=Expecting ',' delimiter | attempts=3 | "
+            'finish_reason=stop | excerpt={"domain": "android-kotlin"',
+            "- **jake-wharton** | Kotlin Bits | https://example.com/2 | "
+            "kind=request | error=connection reset | attempts=1",
         ]
 
     def test_gh_failure_is_logged_not_raised(self, monkeypatch, caplog) -> None:

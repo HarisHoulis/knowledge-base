@@ -29,6 +29,10 @@ class ClassifyFailureKind(str, Enum):
 class ClassifyFailure:
     kind: ClassifyFailureKind
     detail: str = ""
+    attempts: int = 1
+    finish_reason: Optional[str] = None
+    usage: Optional[dict[str, Any]] = None
+    excerpt: Optional[str] = None
 
 
 def validate_llm_output(data: dict[str, Any]) -> list[str]:
@@ -59,67 +63,73 @@ def classify_summarize(
         logger.warning("  [!] LLM_API_KEY not set, skipping LLM")
         return ClassifyFailure(ClassifyFailureKind.NO_API_KEY, "LLM_API_KEY not set")
 
-    body: Any = {}
-    content = ""
-    prompt = (
-        f"Title: {meta.get('title', '')}\n"
-        f"Author: {meta.get('author', '')}\n"
-        f"URL: {meta.get('link', '')}\n"
-        f"Date: {meta.get('published', '')}\n\n"
-        f"---\n\n{text[:15000]}"
+    meta_text = (
+        f"Title: {meta.get('title', '')}\nAuthor: {meta.get('author', '')}\n"
+        f"URL: {meta.get('link', '')}\nDate: {meta.get('published', '')}"
     )
+    current_prompt = f"{meta_text}\n\n---\n\n{text[:15000]}"
     if audit_feedback:
-        prompt += (
+        current_prompt += (
             "\n\n---\nPrevious audit feedback — please address these issues:\n"
-            f"{audit_feedback}"
         )
-    try:
-        call = post_fn or requests.post
-        r = call(
-            f"{LLM_API_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {LLM_API_KEY}"},
-            json={
-                "model": LLM_MODEL,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.3,
-                "max_tokens": 4000,
-                "thinking": {"type": "disabled"},
-            },
-            timeout=60,
-        )
-        r.raise_for_status()
-        body = r.json()
-        content = body["choices"][0]["message"]["content"]
-        content = content if isinstance(content, str) else ""
-        data = json.loads(content)
-        errors = validate_llm_output(data)
-        if errors:
+        current_prompt += audit_feedback
+    for attempt in range(1, 4):
+        body: Any = {}
+        content = ""
+        kind = ClassifyFailureKind.PARSE
+        try:
+            r = (post_fn or requests.post)(
+                f"{LLM_API_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {LLM_API_KEY}"},
+                json={
+                    "model": LLM_MODEL,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": current_prompt},
+                    ],
+                    "response_format": {"type": "json_object"},
+                    "temperature": 0.3,
+                    "max_tokens": 4000,
+                    "thinking": {"type": "disabled"},
+                },
+                timeout=60,
+            )
+            r.raise_for_status()
+            body = r.json()
+            content = body["choices"][0]["message"]["content"]
+            content = content if isinstance(content, str) else ""
+            data = json.loads(content)
+        except requests.RequestException as e:
+            logger.warning("  [!] LLM request failed: %s", e)
+            return ClassifyFailure(ClassifyFailureKind.REQUEST, str(e), attempt)
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
+            detail = str(e)
+        else:
+            errors = validate_llm_output(data)
+            if not errors:
+                return data
             detail = "; ".join(errors)
-            logger.warning("  [!] LLM output validation failed: %s", detail)
-            return ClassifyFailure(ClassifyFailureKind.VALIDATION, detail)
-        return data
-    except requests.RequestException as e:
-        logger.warning("  [!] LLM request failed: %s", e)
-        return ClassifyFailure(ClassifyFailureKind.REQUEST, str(e))
-    except json.JSONDecodeError as e:
+            kind = ClassifyFailureKind.VALIDATION
+
+        body = body if isinstance(body, dict) else {}
         c0 = (body.get("choices") or [{}])[0]
-        usage = body.get("usage") or {}
+        finish_reason = c0.get("finish_reason") if isinstance(c0, dict) else None
+        usage = body.get("usage") or None
         excerpt = (content[:200] + "...") if len(content) > 200 else content
-        logger.warning(
-            "  [!] LLM response parse failed: %s | title=%r | finish_reason=%r | "
-            "len(content)=%d | usage=%s | content_excerpt=%r",
-            e,
-            meta.get("title", ""),
-            c0.get("finish_reason"),
-            len(content),
-            usage,
-            excerpt,
+        if kind is ClassifyFailureKind.PARSE:
+            logger.warning(
+                "  [!] LLM response parse failed: %s | %s",
+                detail,
+                f"title={meta.get('title', '')!r} | finish_reason={finish_reason!r} | "
+                f"len(content)={len(content)} | usage={usage} | "
+                f"content_excerpt={excerpt!r}",
+            )
+        else:
+            logger.warning("  [!] LLM output validation failed: %s", detail)
+        if attempt == 3:
+            return ClassifyFailure(kind, detail, attempt, finish_reason, usage, excerpt)
+        current_prompt += (
+            f"\n\nYour previous response was not valid JSON: `{detail}`. "
+            "Return exactly one JSON object."
         )
-        return ClassifyFailure(ClassifyFailureKind.PARSE, str(e))
-    except (KeyError, IndexError, TypeError) as e:
-        logger.warning("  [!] LLM response parse failed: %s", e)
-        return ClassifyFailure(ClassifyFailureKind.PARSE, str(e))
+    raise AssertionError("unreachable")

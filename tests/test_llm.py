@@ -119,3 +119,125 @@ def test_post_fn_body_disables_thinking_and_raises_max_tokens():
     assert bodies[0]["max_tokens"] == 4000
     assert bodies[0]["response_format"] == {"type": "json_object"}
     assert bodies[0]["temperature"] == 0.3
+
+
+def test_malformed_twice_then_valid_retries_with_corrective_message():
+    responses = [
+        _StubPost(_body("{bad")),
+        _StubPost(_body('{"domain":')),
+        _StubPost(_body(_valid_content())),
+    ]
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(kwargs["json"])
+        return responses[len(calls) - 1]
+
+    result = classify_summarize("some text", {"title": "t"}, post_fn=post)
+
+    assert result == VALID
+    assert len(calls) == 3
+    first_error = "Expecting property name enclosed in double quotes"
+    assert (
+        "Your previous response was not valid JSON"
+        in calls[1]["messages"][-1]["content"]
+    )
+    assert first_error in calls[1]["messages"][-1]["content"]
+    assert (
+        "Your previous response was not valid JSON"
+        in calls[2]["messages"][-1]["content"]
+    )
+    assert first_error in calls[2]["messages"][-1]["content"]
+
+
+def test_validation_failure_retries_with_corrective_message():
+    invalid = dict(VALID, domain="not-a-domain")
+    responses = [
+        _StubPost(_body(json.dumps(invalid))),
+        _StubPost(_body(_valid_content())),
+    ]
+    calls = []
+
+    def post(*args, **kwargs):
+        calls.append(kwargs["json"])
+        return responses[len(calls) - 1]
+
+    result = classify_summarize("some text", {"title": "t"}, post_fn=post)
+
+    assert result == VALID
+    assert len(calls) == 2
+    correction = calls[1]["messages"][-1]["content"]
+    assert "Your previous response was not valid JSON" in correction
+    assert "invalid domain 'not-a-domain'" in correction
+
+
+def test_always_malformed_returns_parse_failure_with_diagnostics():
+    content = "not json"
+    usage = {"completion_tokens": 5}
+    posts = 0
+
+    def post(*args, **kwargs):
+        nonlocal posts
+        posts += 1
+        return _StubPost(_body(content, finish_reason="stop", usage=usage))
+
+    result = classify_summarize("some text", {"title": "t"}, post_fn=post)
+
+    assert isinstance(result, ClassifyFailure)
+    assert result.kind is ClassifyFailureKind.PARSE
+    assert result.attempts == 3
+    assert "line 1 column" in result.detail
+    assert result.finish_reason == "stop"
+    assert result.usage == usage
+    assert result.excerpt == content
+    assert posts == 3
+
+
+def test_always_invalid_returns_validation_failure_with_diagnostics():
+    invalid = dict(VALID, domain="not-a-domain")
+    content = json.dumps(invalid)
+    usage = {"completion_tokens": 7}
+
+    def post(*args, **kwargs):
+        return _StubPost(_body(content, finish_reason="stop", usage=usage))
+
+    result = classify_summarize("some text", {"title": "t"}, post_fn=post)
+
+    assert isinstance(result, ClassifyFailure)
+    assert result.kind is ClassifyFailureKind.VALIDATION
+    assert result.detail == "invalid domain 'not-a-domain'"
+    assert result.attempts == 3
+    assert result.finish_reason == "stop"
+    assert result.usage == usage
+    assert result.excerpt == content
+
+
+def test_request_failure_is_not_retried():
+    calls = 0
+
+    def raising(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise requests.RequestException("boom")
+
+    result = classify_summarize("some text", {"title": "X"}, post_fn=raising)
+
+    assert result == ClassifyFailure(ClassifyFailureKind.REQUEST, "boom", attempts=1)
+    assert calls == 1
+
+
+def test_no_api_key_is_not_retried(monkeypatch):
+    monkeypatch.setattr("kb_pipeline.llm.LLM_API_KEY", "")
+    calls = 0
+
+    def post(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("post_fn should not be called")
+
+    result = classify_summarize("some text", {"title": "X"}, post_fn=post)
+
+    assert result == ClassifyFailure(
+        ClassifyFailureKind.NO_API_KEY, "LLM_API_KEY not set", attempts=1
+    )
+    assert calls == 0
