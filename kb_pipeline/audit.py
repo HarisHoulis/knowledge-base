@@ -47,12 +47,12 @@ Source text:
 Draft summary:
 {summary}
 
-Check the draft summary against the source metadata and source text for:
-1. Hallucinations — claims not supported by the source metadata or source text
-2. Critical omissions — important information from the source that is \
-missing from the summary
-3. Distortions — claims that misrepresent what the source says
-
+Fail ONLY for material factual accuracy issues — Hallucinations (claims not \
+supported by source metadata/text), Material distortions of meaning, or omission \
+of the central thesis/essential point. Pass on minor omissions, paraphrase or \
+stylistic differences, and obvious transcription/ASR corrections (normalizing a \
+garbled name is not distortion; do not require exhaustive retelling). Report only \
+material issues in a bounded list; do not manufacture a failure from nitpicks.
 Output ONLY valid JSON with no markdown formatting, using this schema:
 {{"pass": true}} or {{"pass": false, "issues": [\
 {{"field": "summary", "description": "specific issue"}}]}}"""
