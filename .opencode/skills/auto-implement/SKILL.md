@@ -10,12 +10,12 @@ Implement the work described by the user in the spec or tickets.
 This skill runs in headless CI. Rules:
 
 - Never prompt the user or wait for input — all operations must be autonomous.
-- Git auth uses GITHUB_TOKEN (injected by the GitHub Action). Do not rely on SSH or interactive auth.
-- Work on the current branch. The opencode GitHub action handler created it and will push it and open the PR after you finish. Do NOT create a new branch and do NOT run `git push`.
+- GitHub CLI and git auth are configured by the workflow (GH_TOKEN is set). Do not rely on SSH or interactive auth.
+- Work on the current branch. The workflow created it and will push it and open the PR after you finish. Do NOT create a new branch and do NOT run `git push`.
 - If a handoff file exists in `.handoffs/` (from a prior run), read it to resume the work.
 - All commits must use Conventional Commits messages.
 - **Workflow changes are proposed, never pushed.** The run token lacks `workflows` permission, so commits touching `.github/workflows/` are blocked by the CI pre-commit hook. If your work requires changing a workflow file, run `bash scripts/suggest-workflow-change.sh <issue-number>`: it writes a Workflow Proposal (unified diff) to `docs/workflow-proposals/` and reverts the workflow files. Commit the proposal with the rest of your work, flag it in the PR body under the template's "Workflow changes" section, and do NOT claim it is applied. For a proposal-only issue, do not write `Closes #N` in the PR body.
-- Your final response must be exactly the populated `.github/PULL_REQUEST_TEMPLATE.md` (read it directly with the Read tool — don't use Glob, it skips hidden directories). Replace each `<!-- ... -->` placeholder with content derived from the change, and output nothing else — no commentary, no preamble, no trailing prose. The handler uses your final response as the PR body.
+- Your final response must be exactly the populated `.github/PULL_REQUEST_TEMPLATE.md` (read it directly with the Read tool — don't use Glob, it skips hidden directories). Replace each `<!-- ... -->` placeholder with content derived from the change, and output nothing else — no commentary, no preamble, no trailing prose. The workflow uses your final response as the PR body.
 
 ## Budget
 
@@ -30,7 +30,7 @@ Before writing any code, on the current branch, name the contract in a machine-e
 - **Assumptions:** every design decision the ticket left implicit that you had to fill.
 - **Gaps:** anything the ticket or spec doesn't cover that you needed to resolve.
 
-If you cannot name the seam or state the bounds, **stop — do not silently infer**. Headless CI has no HITL channel, so the escalation path is the AFK one only: `gh issue comment <issue-number> -m "needs-info: <what's missing>"`, apply the `needs-info` label, then exit with error. Record every escalation.
+If you cannot name the seam or state the bounds, **stop — do not silently infer**. Headless CI has no HITL channel, so the escalation path is the AFK one only: `gh issue comment <issue-number> -m "needs-info: <what's missing>"`, apply the `needs-info` label, then stop. Record every escalation.
 
 ## Loop (max 3 iterations)
 

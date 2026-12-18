@@ -12,12 +12,47 @@ on:
         default: 0
 
 jobs:
+  find-issue:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    outputs:
+      issue_number: ${{ steps.find.outputs.issue_number }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Find and claim issue
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_OVERRIDE: ${{ inputs.issue }}
+        run: |
+          ISSUE_NUMBER=$(bash scripts/agent-triage.sh)
+          echo "issue_number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Verify issue still claimable
+        if: steps.find.outputs.issue_number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ISSUE="${{ steps.find.outputs.issue_number }}"
+          HAS_LABEL=$(gh issue view "$ISSUE" --json labels --jq '[.labels[].name] | any(. == "in-progress")')
+          if [ "$HAS_LABEL" != "true" ]; then
+            echo "[agent-triage] Issue #$ISSUE lost its 'in-progress' label. Aborting." >&2
+            exit 1
+          fi
+
   triage-and-implement:
+    needs: find-issue
+    if: needs.find-issue.outputs.issue_number != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
       issues: write
-      pull-requests: write
 
     steps:
       - uses: actions/checkout@v4
@@ -35,57 +70,100 @@ jobs:
           git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $(echo -n "x-access-token:${{ github.token }}" | base64 | tr -d '\n')"
           git config --global http.version HTTP/1.1
 
-      - name: Find and claim issue
-        id: find-issue
-        env:
-          GH_TOKEN: ${{ secrets.PAT_AGENT }}
-          ISSUE_OVERRIDE: ${{ inputs.issue }}
-        run: |
-          ISSUE_NUMBER=$(bash scripts/agent-triage.sh)
-          echo "issue_number=$ISSUE_NUMBER" >> $GITHUB_OUTPUT
+      - name: Install opencode CLI
+        # Pin the V2 CLI; bump deliberately in a PR.
+        run: npm install --global @opencode/cli@2.6.0
 
-      - name: Verify issue still claimable
-        if: steps.find-issue.outputs.issue_number != ''
+      - name: Create agent branch
+        id: create-branch
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          BRANCH="opencode/schedule-${RUN_ID}"
+          git checkout -b "$BRANCH"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Run opencode
+        id: opencode
+        timeout-minutes: 30
+        continue-on-error: true
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.LLM_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.find-issue.outputs.issue_number }}
+          MODEL: ${{ vars.LLM_MODEL_ID }}
+        run: |
+          opencode run --standalone --auto --archived \
+            --model "$MODEL" \
+            --title "Implement issue #$ISSUE" \
+            "@auto-implement implement issue #$ISSUE" > pr-body.md
+
+      - name: Assess agent result
+        id: assess
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.find-issue.outputs.issue_number }}
+          OPENCODE_OUTCOME: ${{ steps.opencode.outcome }}
         run: |
-          ISSUE="${{ steps.find-issue.outputs.issue_number }}"
-          HAS_LABEL=$(gh issue view "$ISSUE" --json labels --jq '[.labels[].name] | any(. == "in-progress")')
-          if [ "$HAS_LABEL" != "true" ]; then
-            echo "[agent-triage] Issue #$ISSUE lost its 'in-progress' label. Aborting." >&2
+          COMMIT_COUNT=$(git rev-list --count "origin/main..HEAD")
+
+          if [ "$COMMIT_COUNT" -gt 0 ] && [ "$OPENCODE_OUTCOME" = "success" ]; then
+            echo "has_commits=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$COMMIT_COUNT" -gt 0 ]; then
+            echo "[agent-triage] opencode failed after making $COMMIT_COUNT commit(s); not publishing." >&2
             exit 1
           fi
 
-      - uses: anomalyco/opencode/github@latest
-        id: opencode
-        timeout-minutes: 30
-        if: steps.find-issue.outputs.issue_number != ''
-        env:
-          DEEPSEEK_API_KEY: ${{ secrets.LLM_API_KEY }}
-          GITHUB_TOKEN: ${{ secrets.PAT_AGENT }}
-        with:
-          model: ${{ vars.LLM_MODEL_ID }}
-          use_github_token: true
-          share: false
-          prompt: /auto-implement ${{ steps.find-issue.outputs.issue_number }}
+          if gh issue view "$ISSUE_NUMBER" --json labels --jq '.labels[].name' | grep -qx "needs-info"; then
+            echo "[agent-triage] agent escalated with needs-info; nothing to publish." >&2
+            exit 0
+          fi
 
-      - name: Post-process agent PR
-        if: steps.opencode.outcome == 'success' && steps.find-issue.outputs.issue_number != ''
+          echo "[agent-triage] no commits and no needs-info label. Failing." >&2
+          exit 1
+
+      - name: Publish agent PR
+        id: publish-pr
+        if: steps.opencode.outcome == 'success' && steps.assess.outputs.has_commits == 'true'
         env:
-          GH_TOKEN: ${{ secrets.PAT_AGENT }}
-        run: bash scripts/agent-triage-postprocess.sh "${{ steps.find-issue.outputs.issue_number }}"
+          GH_TOKEN: ${{ github.token }}
+          PR_CREATE_TOKEN: ${{ secrets.PAT_AGENT }}
+          ISSUE_NUMBER: ${{ needs.find-issue.outputs.issue_number }}
+          BRANCH: ${{ steps.create-branch.outputs.branch }}
+          BODY_FILE: pr-body.md
+        run: |
+          git push -u origin "$BRANCH"
+
+          TITLE=$(gh issue view "$ISSUE_NUMBER" --json title --jq '.title')
+          GH_TOKEN="$PR_CREATE_TOKEN" gh pr create \
+            --base main --head "$BRANCH" --title "$TITLE" --body-file "$BODY_FILE"
 
       - name: Mark failed
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ needs.find-issue.outputs.issue_number || inputs.issue }}
         run: |
-          ISSUE="${{ steps.find-issue.outputs.issue_number || inputs.issue }}"
           if [[ -z "$ISSUE" || "$ISSUE" = "0" ]]; then
             echo "[agent-triage] No issue number to mark as failed." >&2
             exit 0
           fi
-          gh api -X PUT "repos/{owner}/{repo}/issues/$ISSUE/labels" -f labels[]=needs-triage
+
+          COMMIT_COUNT=$(git rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)
+          LABELS=$(gh issue view "$ISSUE" --json labels --jq '.labels[].name')
+          if [ "$COMMIT_COUNT" -eq 0 ] && grep -qx "needs-info" <<< "$LABELS"; then
+            echo "[agent-triage] Issue #$ISSUE has needs-info; leaving labels unchanged." >&2
+            exit 0
+          fi
+
+          if grep -qx "in-progress" <<< "$LABELS"; then
+            gh issue edit "$ISSUE" --add-label needs-triage --remove-label in-progress
+          else
+            gh issue edit "$ISSUE" --add-label needs-triage
+          fi
           gh issue comment "$ISSUE" --body \
             "The automated agent triage workflow failed to implement this issue.
              See the [failed run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details."
