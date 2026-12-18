@@ -39,7 +39,7 @@ jobs:
           print(f"seeded {len(hashes)} processed_hashes")
           PY
 
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         with:
           path: ~/.kb-pipeline/state.json
           key: kb-state-v2-seed
