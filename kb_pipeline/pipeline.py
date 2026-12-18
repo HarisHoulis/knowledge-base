@@ -298,6 +298,7 @@ def _audit_with_retry(
     classify_fn: Callable[..., ClassifyResult] = classify_summarize,
     ca_audit_fn: Callable[..., AuditResult] = classification_audit,
     co_audit_fn: Callable[..., AuditResult] = content_audit,
+    write_draft_fn: Callable[[dict[str, Any], str], Path] = write_draft,
     promote_fn: Callable[[Path], None] = promote_draft,
     escalation_fn: EscalationFn = _escalate_failure,
 ) -> AuditOutcome:
@@ -318,6 +319,11 @@ def _audit_with_retry(
                         _remove_draft(draft_path)
                         return REJECTED
                     result = new_result
+                    new_draft_path = write_draft_fn(result, url)
+                    if new_draft_path != draft_path:
+                        _remove_draft(draft_path)
+                        draft_path = new_draft_path
+                    ca_passed = False
 
         if not ca_passed:
             ca_result = ca_audit_fn(result, source_text, meta=meta)
