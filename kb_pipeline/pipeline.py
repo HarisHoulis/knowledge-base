@@ -68,6 +68,10 @@ class LLMParseFailureEntry:
 ClassifyResult = Union[dict[str, Any], ClassifyFailure]
 
 
+class _AuditCallFailureFeedback(str):
+    pass
+
+
 class EscalationFn(Protocol):
     def __call__(
         self,
@@ -191,7 +195,7 @@ def _audit_issue_open(url: str) -> bool:
         return False
 
     for line in listing.stdout.splitlines():
-        m = re.match(r"#(\d+)", line.strip())
+        m = re.match(r"#(\d+)\tAudit exhaustion:", line.strip())
         if not m:
             continue
         try:
@@ -222,6 +226,15 @@ def _escalate_failure(
     errors: str = "",
     issue_open_fn: Callable[[str], bool] = _audit_issue_open,
 ) -> None:
+    entry_block = f"- **Entry path:** `{entry_path}`\n- **URL:** {url}\n\n"
+    if isinstance(feedback, _AuditCallFailureFeedback):
+        title = f"Audit call failure: {entry_path.name}"
+        body = (
+            f"## Pipeline halted — audit call failed\n\n{entry_block}"
+            f"### Audit error detail\n\n```\n{errors}\n```"
+        )
+        _file_gh_issue(title, body, what="audit call failure escalation")
+        return
     if issue_open_fn(url):
         logger.info(
             "  open Audit exhaustion issue exists for %s; skipping creation", url
@@ -229,9 +242,7 @@ def _escalate_failure(
         return
     title = f"Audit exhaustion: {entry_path.name}"
     body = (
-        f"## Pipeline halted — audit retries exhausted\n\n"
-        f"- **Entry path:** `{entry_path}`\n"
-        f"- **URL:** {url}\n\n"
+        f"## Pipeline halted — audit retries exhausted\n\n{entry_block}"
         f"### Combined audit feedback\n\n```\n{feedback}\n```"
     )
     if errors:
@@ -335,27 +346,28 @@ def _audit_with_retry(
         if ca_passed and co_passed:
             promote_fn(draft_path)
             return PROMOTED
-
         pending: list[tuple[str, AuditResult]] = []
         if not ca_passed:
             pending.append(("Classification", ca_result))
         if not co_passed:
             pending.append(("Content", co_result))
         combined_feedback, combined_errors = _partition_audit_results(pending)
-
+        if combined_errors:
+            all_errors = _build_audit_error_text(combined_errors)
+            escalation_fn(
+                url, draft_path, _AuditCallFailureFeedback(), errors=all_errors
+            )
+            return ESCALATED
         if retry < MAX_RETRIES:
             logger.info(
                 "  retry %d/%d: %d audit(s) failing",
                 retry + 1,
                 MAX_RETRIES,
-                len(combined_feedback) + len(combined_errors),
+                len(combined_feedback),
             )
-
     logger.warning("  audit exhausted after %d retries for %s", MAX_RETRIES, url)
-
     all_feedback = _build_audit_feedback_text(combined_feedback)
-    all_errors = _build_audit_error_text(combined_errors)
-    escalation_fn(url, draft_path, all_feedback, errors=all_errors)
+    escalation_fn(url, draft_path, all_feedback)
     return ESCALATED
 
 

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Union
 
 import requests
+from requests import RequestException
 
 from .config import LLM_API_KEY, LLM_API_URL, LLM_MODEL
 
@@ -87,7 +88,7 @@ def _call_llm(
             ],
             "response_format": {"type": "json_object"},
             "temperature": 0.1,
-            "max_tokens": 2000,
+            "max_tokens": 4000,
             "thinking": {"type": "disabled"},
         },
         timeout=60,
@@ -132,38 +133,37 @@ def _run_audit(
     *,
     post_fn: Optional[Callable[..., Any]] = None,
 ) -> AuditResult:
-    body: Any = {}
-    content = ""
-    try:
-        if audit_fn:
-            raw = audit_fn(prompt)
-        else:
-            body = _call_llm(prompt, post_fn=post_fn)
-            raw = body["choices"][0]["message"]["content"]
-            raw = raw if isinstance(raw, str) else ""
-        content = raw
-        result: dict[str, Any] = json.loads(raw)
-        return result
-    except (
-        requests.RequestException,
-        KeyError,
-        IndexError,
-        TypeError,
-        ConnectionError,
-    ) as e:
-        logger.warning("audit failed: %s", e)
-        return AuditFailure(str(e))
-    except json.JSONDecodeError as e:
-        choice = (body.get("choices") or [{}])[0]
-        usage = body.get("usage") or {}
-        excerpt = (content[:200] + "...") if len(content) > 200 else content
-        logger.warning(
-            "audit failed: %s | finish_reason=%r | len(content)=%d | usage=%s | "
-            "content_excerpt=%r",
-            e,
-            choice.get("finish_reason"),
-            len(content),
-            usage,
-            excerpt,
-        )
-        return AuditFailure(str(e))
+    attempt, current_prompt = 0, prompt
+    while True:
+        attempt += 1
+        body: Any = {}
+        content = ""
+        try:
+            if audit_fn:
+                raw = audit_fn(current_prompt)
+            else:
+                body = _call_llm(current_prompt, post_fn=post_fn)
+                raw = body["choices"][0]["message"]["content"]
+                raw = raw if isinstance(raw, str) else ""
+            content = raw
+            return json.loads(raw)
+        except (RequestException, ConnectionError, LookupError, TypeError) as e:
+            logger.warning("audit failed: %s", e)
+            return AuditFailure(str(e))
+        except json.JSONDecodeError as e:
+            choice = (body.get("choices") or [{}])[0]
+            usage = body.get("usage") or {}
+            excerpt = (content[:200] + "...") if len(content) > 200 else content
+            diagnostics = f"len(content)={len(content)} | content_excerpt={excerpt!r}"
+            if body:
+                finish_reason = choice.get("finish_reason")
+                diagnostics += f" | finish_reason={finish_reason!r} | usage={usage}"
+            logger.warning("audit failed: %s | %s", e, diagnostics)
+            if attempt < 3:
+                current_prompt = (
+                    f"{prompt}\n\nYour previous response was not valid JSON: "
+                    f"`{e}`. Return exactly one JSON object."
+                )
+                continue
+            reason = f"audit parse failed after 3 attempts: {e} | {diagnostics}"
+            return AuditFailure(reason)
