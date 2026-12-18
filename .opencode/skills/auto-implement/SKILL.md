@@ -30,7 +30,7 @@ Before writing any code, on the current branch, name the contract in a machine-e
 - **Assumptions:** every design decision the ticket left implicit that you had to fill.
 - **Gaps:** anything the ticket or spec doesn't cover that you needed to resolve.
 
-If you cannot name the seam or state the bounds, **stop — do not silently infer**. Headless CI has no HITL channel, so the escalation path is the AFK one only: `gh issue comment <issue-number> -m "needs-info: <what's missing>"`, apply the `needs-info` label, then exit with error. Record every escalation.
+If you cannot name the seam or state the bounds, **stop — do not silently infer**. Headless CI has no HITL channel, so the escalation path is the AFK one only: `gh issue comment <issue-number> -m "needs-info: <what's missing>"`, apply the `needs-info` label, then stop. Record every escalation.
 
 ## Loop (max 3 iterations)
 

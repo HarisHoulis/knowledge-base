@@ -16,6 +16,7 @@ The agent-triage workflow migrated from the retired `anomalyco/opencode/github` 
 - Use `github.token` for claim/verify, git push, the agent's `gh` commands, title lookup, and failure bookkeeping. Use `PAT_AGENT` only for `gh pr create`.
 - Inline the publish commands and delete `agent-triage-publish.sh`, `agent-triage-postprocess.sh`, and their tests. The postprocess script is obsolete after removing the retired action's footer.
 - `Mark failed` preserves labels: it skips zero-commit issues already labeled `needs-info`, and uses `gh issue edit --add-label needs-triage --remove-label in-progress` instead of replacing all labels.
+- ADR-0005's workflow-proposal rule remains unchanged: the CLI run still lacks `workflows` permission and proposes workflow diffs instead of pushing them.
 
 ## Trade-offs
 
