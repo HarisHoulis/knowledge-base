@@ -53,5 +53,6 @@ Each finding is attributed to one class — the fix's root cause, not the surfac
 | 701 | 2026-10-07 | ✓ Preflight | ✓ seam | ✓ bounds | 4 asm | 0 esc | out-of-bounds ×1, scope-creep ×1, assertion-shape ×1, duplicated-code ×1, primitive-obsession ×1, test-placement ×1, requirement-drift ×1 | 6 minor / 0 major / 1 blocker | bounding-box-gap ×2, spec-gap ×3, unstated-decision ×1 | [#702](https://github.com/HarisHoulis/knowledge-base/pull/702) |
 | 814 | 2026-12-16 | ✓ Preflight | ✓ seam | ✓ bounds | 3 asm | 0 esc | out-of-bounds ×1 (user-authorized) | 0 minor / 0 major / 1 blocker (user-authorized) | bounding-box-gap ×1 | [#815](https://github.com/HarisHoulis/knowledge-base/pull/815) |
 | 806 | 2026-12-18 | ✓ Preflight | ✓ seam | ✓ bounds | 4 asm | 0 esc | assertion-shape ×1, optional-metadata-behavior ×1, duplicated-code ×1, requirement-drift ×1 | 4 minor / 0 major / 0 blocker | spec-gap ×3, bounding-box-gap ×1 | pending |
+| 822 | 2026-12-18 | ✓ Preflight | ✓ seam | ✓ bounds | 3 asm | 0 esc | duplicated-code ×1, doc-standard ×1 | 2 minor / 0 major / 0 blocker | spec-gap ×2 | pending |
 
 **Signals** columns, per ticket: Pre-flight present (✓/✗), seam named (✓/✗), bounds stated (✓/✗), # assumptions, # escalations.
