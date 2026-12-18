@@ -320,10 +320,10 @@ def _audit_with_retry(
                     result = new_result
 
         if not ca_passed:
-            ca_result = ca_audit_fn(result, source_text)
+            ca_result = ca_audit_fn(result, source_text, meta=meta)
             ca_passed = _audit_passed(ca_result)
         if not co_passed:
-            co_result = co_audit_fn(result, source_text)
+            co_result = co_audit_fn(result, source_text, meta=meta)
             co_passed = _audit_passed(co_result)
 
         if ca_passed and co_passed:
