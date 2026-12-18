@@ -2,7 +2,7 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,22 +24,30 @@ SAMPLE_RESULT: dict[str, Any] = {
 }
 
 
-def stub_audit_pass(data: Any, source_text: str) -> AuditResult:
+def stub_audit_pass(
+    data: Any, source_text: str, *, meta: Optional[dict[str, Any]] = None
+) -> AuditResult:
     return {"pass": True}
 
 
-def stub_audit_fail(data: Any, source_text: str) -> AuditResult:
+def stub_audit_fail(
+    data: Any, source_text: str, *, meta: Optional[dict[str, Any]] = None
+) -> AuditResult:
     return {
         "pass": False,
         "issues": [{"field": "summary", "description": "test issue"}],
     }
 
 
-def stub_audit_error(data: Any, source_text: str) -> AuditResult:
+def stub_audit_error(
+    data: Any, source_text: str, *, meta: Optional[dict[str, Any]] = None
+) -> AuditResult:
     return AuditFailure("audit call broke")
 
 
-def stub_audit_none(data: Any, source_text: str) -> Any:
+def stub_audit_none(
+    data: Any, source_text: str, *, meta: Optional[dict[str, Any]] = None
+) -> Any:
     return None
 
 
@@ -81,7 +89,13 @@ class CountedAuditStub:
         self.results = list(results)
         self.call_count = 0
 
-    def __call__(self, data: Any, source_text: str) -> AuditResult:
+    def __call__(
+        self,
+        data: Any,
+        source_text: str,
+        *,
+        meta: Optional[dict[str, Any]] = None,
+    ) -> AuditResult:
         idx = (
             self.call_count
             if self.call_count < len(self.results)
@@ -148,6 +162,54 @@ class TestAuditWithRetry:
         )
 
         assert ok == PROMOTED
+        assert promote_calls == [SAMPLE_DRAFT]
+        assert esc_calls == []
+
+    def test_forwards_meta_to_both_audits(self) -> None:
+        from kb_pipeline.pipeline import PROMOTED, _audit_with_retry
+
+        meta = {
+            "title": "Test Talk",
+            "author": "Jane Doe",
+            "link": SAMPLE_URL,
+            "published": "2026-01-02",
+        }
+        ca_metas: list[Optional[dict[str, Any]]] = []
+        co_metas: list[Optional[dict[str, Any]]] = []
+
+        def make_capture(
+            metas: list[Optional[dict[str, Any]]],
+        ) -> Callable[..., AuditResult]:
+            def capture(
+                data: Any,
+                source_text: str,
+                *,
+                meta: Optional[dict[str, Any]] = None,
+            ) -> AuditResult:
+                metas.append(meta)
+                return {"pass": True}
+
+            return capture
+
+        promote_calls, promote_fn = make_promote_stub()
+        esc_calls, esc_fn = make_escalation_stub()
+
+        ok = _audit_with_retry(
+            SAMPLE_RESULT,
+            SAMPLE_TEXT,
+            SAMPLE_URL,
+            meta,
+            SAMPLE_DRAFT,
+            classify_fn=stub_classify_ok,
+            ca_audit_fn=make_capture(ca_metas),
+            co_audit_fn=make_capture(co_metas),
+            promote_fn=promote_fn,
+            escalation_fn=esc_fn,
+        )
+
+        assert ok == PROMOTED
+        assert ca_metas == [meta]
+        assert co_metas == [meta]
         assert promote_calls == [SAMPLE_DRAFT]
         assert esc_calls == []
 
@@ -1831,6 +1893,38 @@ class TestTaxonomyDomains:
 
         assert "valid json object" in config.SYSTEM_PROMPT
         assert '"concept": "structured-output"' in config.SYSTEM_PROMPT
+
+
+class TestSystemPromptGrounding:
+    @pytest.fixture
+    def prompt(self) -> str:
+        from kb_pipeline import config
+
+        return config.SYSTEM_PROMPT
+
+    def test_requires_using_only_source_text_and_metadata(self, prompt: str) -> None:
+        assert "only the provided source text and metadata" in prompt
+
+    def test_forbids_outside_knowledge_additions(self, prompt: str) -> None:
+        assert "Do not add names" in prompt
+        assert "companies" in prompt
+        assert "product names" in prompt
+        assert "dates" in prompt
+        assert "statistics" in prompt
+        assert "acronym expansions" in prompt
+
+    def test_preserves_uncertain_or_garbled_names(self, prompt: str) -> None:
+        assert "Preserve uncertain or garbled names as written" in prompt
+        assert "first name" in prompt
+
+    def test_allows_metadata_without_implying_unstated_facts(self, prompt: str) -> None:
+        assert "Metadata values are allowed" in prompt
+        assert "never imply unstated facts" in prompt
+
+    def test_concise_intent_aligned_with_material_audit_bar(self, prompt: str) -> None:
+        assert "Be concise" in prompt
+        assert "central thesis and essential points" in prompt
+        assert "using only supported claims" in prompt.lower()
 
 
 class TestEscalateFailureDedupe:

@@ -1,4 +1,5 @@
 import json
+from typing import Callable
 
 import pytest
 import requests
@@ -56,6 +57,29 @@ def stub_exception(prompt: str) -> str:
 
 DATA = {"domain": "a", "subdomain": "b", "concept": "c", "summary": "some summary"}
 TEXT = "some source text"
+META = {
+    "title": "Talk Title",
+    "author": "Jane Doe",
+    "link": "https://example.com/talk",
+    "published": "2026-01-02",
+}
+META_CONTEXT = (
+    "Source metadata (trusted source evidence — attributions, names, and dates "
+    "present here are legitimate and must not be reported as unsupported):\n"
+    "Title: Talk Title\nAuthor: Jane Doe\nURL: https://example.com/talk\n"
+    "Date: 2026-01-02"
+)
+
+
+def _capture_prompt(audit_fn: Callable[..., AuditResult]) -> str:
+    prompts: list[str] = []
+
+    def capture(p: str) -> str:
+        prompts.append(p)
+        return json.dumps({"pass": True})
+
+    audit_fn(DATA, TEXT, meta=META, audit_fn=capture)
+    return prompts[0]
 
 
 class TestClassificationAudit:
@@ -92,6 +116,9 @@ class TestClassificationAudit:
         assert "Subdomain: b" in body
         assert "Concept: c" in body
 
+    def test_prompt_includes_metadata_as_trusted_evidence(self):
+        assert META_CONTEXT in _capture_prompt(classification_audit)
+
 
 class TestContentAudit:
     def test_returns_pass(self):
@@ -123,6 +150,44 @@ class TestContentAudit:
         content_audit(DATA, TEXT, audit_fn=capture)
         assert len(prompts) == 1
         assert "some summary" in prompts[0]
+
+    def test_prompt_includes_metadata_as_trusted_evidence(self):
+        assert META_CONTEXT in _capture_prompt(content_audit)
+
+
+class TestContentAuditPromptCalibration:
+    @pytest.fixture
+    def prompt(self) -> str:
+        return _capture_prompt(content_audit)
+
+    def test_fails_only_on_material_factual_accuracy_issues(self, prompt: str):
+        assert "material factual accuracy" in prompt.lower()
+        assert "Hallucinations" in prompt
+        assert "Material distortions" in prompt
+        assert "central thesis" in prompt
+        assert "essential point" in prompt
+
+    def test_tolerates_minor_omissions_paraphrase_and_transcription_artifacts(
+        self, prompt: str
+    ):
+        assert "minor omissions" in prompt
+        assert "paraphrase" in prompt
+        assert "stylistic" in prompt
+        assert "transcription" in prompt
+        assert "garbled name" in prompt
+        assert "exhaustive retelling" in prompt
+
+    def test_demands_bounded_issue_report_and_forbids_nitpick_failures(
+        self, prompt: str
+    ):
+        assert "bounded" in prompt
+        assert "nitpicks" in prompt
+        assert "do not manufacture a failure" in prompt.lower()
+
+    def test_preserves_json_verdict_contract(self, prompt: str):
+        assert '{"pass": true}' in prompt
+        assert '{"pass": false, "issues": [' in prompt
+        assert '"field": "summary", "description": "specific issue"' in prompt
 
 
 class TestRunAuditPostFn:
