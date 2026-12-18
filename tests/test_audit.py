@@ -155,6 +155,41 @@ class TestContentAudit:
         assert META_CONTEXT in _capture_prompt(content_audit)
 
 
+class TestContentAuditPromptCalibration:
+    @pytest.fixture
+    def prompt(self) -> str:
+        return _capture_prompt(content_audit)
+
+    def test_fails_only_on_material_factual_accuracy_issues(self, prompt: str):
+        assert "material factual accuracy" in prompt.lower()
+        assert "Hallucinations" in prompt
+        assert "Material distortions" in prompt
+        assert "central thesis" in prompt
+        assert "essential point" in prompt
+
+    def test_tolerates_minor_omissions_paraphrase_and_transcription_artifacts(
+        self, prompt: str
+    ):
+        assert "minor omissions" in prompt
+        assert "paraphrase" in prompt
+        assert "stylistic" in prompt
+        assert "transcription" in prompt
+        assert "garbled name" in prompt
+        assert "exhaustive retelling" in prompt
+
+    def test_demands_bounded_issue_report_and_forbids_nitpick_failures(
+        self, prompt: str
+    ):
+        assert "bounded" in prompt
+        assert "nitpicks" in prompt
+        assert "do not manufacture a failure" in prompt.lower()
+
+    def test_preserves_json_verdict_contract(self, prompt: str):
+        assert '{"pass": true}' in prompt
+        assert '{"pass": false, "issues": [' in prompt
+        assert '"field": "summary", "description": "specific issue"' in prompt
+
+
 class TestRunAuditPostFn:
     def test_post_fn_receives_request_params(self):
         calls = []

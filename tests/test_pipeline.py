@@ -1895,6 +1895,38 @@ class TestTaxonomyDomains:
         assert '"concept": "structured-output"' in config.SYSTEM_PROMPT
 
 
+class TestSystemPromptGrounding:
+    @pytest.fixture
+    def prompt(self) -> str:
+        from kb_pipeline import config
+
+        return config.SYSTEM_PROMPT
+
+    def test_requires_using_only_source_text_and_metadata(self, prompt: str) -> None:
+        assert "only the provided source text and metadata" in prompt
+
+    def test_forbids_outside_knowledge_additions(self, prompt: str) -> None:
+        assert "Do not add names" in prompt
+        assert "companies" in prompt
+        assert "product names" in prompt
+        assert "dates" in prompt
+        assert "statistics" in prompt
+        assert "acronym expansions" in prompt
+
+    def test_preserves_uncertain_or_garbled_names(self, prompt: str) -> None:
+        assert "Preserve uncertain or garbled names as written" in prompt
+        assert "first name" in prompt
+
+    def test_allows_metadata_without_implying_unstated_facts(self, prompt: str) -> None:
+        assert "Metadata values are allowed" in prompt
+        assert "never imply unstated facts" in prompt
+
+    def test_concise_intent_aligned_with_material_audit_bar(self, prompt: str) -> None:
+        assert "Be concise" in prompt
+        assert "central thesis and essential points" in prompt
+        assert "using only supported claims" in prompt.lower()
+
+
 class TestEscalateFailureDedupe:
     def _make_fake_run(
         self,
